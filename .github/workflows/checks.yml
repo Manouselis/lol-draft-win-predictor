@@ -76,6 +76,10 @@ jobs:
         env:
           LOL_TEST_USER_SYSTEMD: '1'
         run: xvfb-run -a .collector-venv/bin/python -m pytest tests_ubuntu tests_pi -q
+      - name: Audit Ubuntu 22.04 collector dependencies
+        run: |
+          .collector-venv/bin/python -m pip install pip-audit==2.10.1
+          .collector-venv/bin/python -m pip_audit -r requirements-collector.lock --disable-pip --no-deps
       - name: Validate generated launchers
         run: |
           bash -n Setup-Ubuntu.sh Collect-Ubuntu.sh scripts/ubuntu/install.sh
