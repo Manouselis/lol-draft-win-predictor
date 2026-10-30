@@ -23,7 +23,7 @@ jobs:
       - run: python -m pip install -r requirements.lock
       - run: python -m pip install --no-deps -e .
       - run: python -m pytest -q
-      - run: python -m ruff check backend tests tests_pi scripts/pi
+      - run: python -m ruff check backend tests tests_pi tests_ubuntu scripts/pi scripts/ubuntu
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter league-draft-lab-ui test
       - run: pnpm --filter league-draft-lab-ui build
@@ -52,3 +52,33 @@ jobs:
               -e "s|@ROOT@|$GITHUB_WORKSPACE|g" -e "s|@STATE@|$RUNNER_TEMP/draft-state|g" \
               scripts/pi/league-draft-collector.service.in > "$RUNNER_TEMP/league-draft-collector.service"
           systemd-analyze verify "$RUNNER_TEMP/league-draft-collector.service"
+  ubuntu-desktop-collector:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Use Ubuntu 22.04's stock Python and desktop libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-venv python3-tk xvfb desktop-file-utils dbus-user-session
+          /usr/bin/python3 --version
+      - name: Prepare isolated CI user service session
+        run: |
+          sudo loginctl enable-linger "$(id -un)"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus" >> "$GITHUB_ENV"
+      - name: Run the documented Ubuntu setup
+        run: |
+          bash Setup-Ubuntu.sh --no-gui
+          .collector-venv/bin/python -m pip install pytest==9.1.1
+      - name: Test shared-data safeguards, real systemd shutdown and control panel
+        env:
+          LOL_TEST_USER_SYSTEMD: '1'
+        run: xvfb-run -a .collector-venv/bin/python -m pytest tests_ubuntu tests_pi -q
+      - name: Validate generated launchers
+        run: |
+          bash -n Setup-Ubuntu.sh Collect-Ubuntu.sh scripts/ubuntu/install.sh
+          .collector-venv/bin/python scripts/ubuntu/collector.py install
+          systemd-analyze --user verify "$HOME/.config/systemd/user/league-draft-collector.service"
+          desktop-file-validate "$HOME/.local/share/applications/league-draft-collector.desktop"

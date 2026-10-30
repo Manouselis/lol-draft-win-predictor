@@ -37,6 +37,22 @@ alone does not stop the server. Use **Stop & save progress** to stop downloads, 
 A source installation with an existing .venv and built frontend uses those local
 files instead of downloading the bundle. Developer setup remains below.
 
+## Ubuntu 22.04: collect in the background
+
+Clone the code into your Ubuntu home folder, then run **`bash Setup-Ubuntu.sh`**.
+It installs a small Python 3.10-compatible collector, adds **League Draft Lab
+Collector** to the application menu, and enables collection after Ubuntu sign-in.
+In its panel, choose your existing Windows **data/matches.sqlite3** and validate
+a Riot key. Closing the panel leaves collection running.
+
+Both operating systems add to the same database. The panel remembers the shared
+drive and includes daily key renewal, counts, start/pause and logs. It waits if
+the Windows volume is unavailable or read-only. Keep the Linux code/venv in
+Ubuntu's home folder and fully shut down Windows before accessing its data drive.
+See the [Ubuntu setup and dual-boot guide](docs/ubuntu.md) for the three-command
+setup and first-time file selection. Ubuntu provides collection only; use the
+Windows app for training and draft analysis.
+
 ## Where your files are stored
 
 When opened through a repository's Start.cmd, the match database is
@@ -56,7 +72,7 @@ reviewed versioned export rather than a continually changing SQLite file. GitHub
 [recommends separate storage for large databases](https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github).
 See [security notes](SECURITY.md) and the [security review](docs/security-review.md).
 
-The collector trains automatically once the **29-day subset** reaches 50,000 unique
+The Windows desktop collector trains automatically once the **29-day subset** reaches 50,000 unique
 real matches, then after 25,000 additional trainable matches or near model expiry.
 Training runs alongside downloads. The default collection target is 100,000. The
 UI distinguishes 30-day analysis counts from 29-day training counts. An OS lock
