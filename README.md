@@ -37,6 +37,27 @@ alone does not stop the server. Use **Stop & save progress** to stop downloads, 
 A source installation with an existing .venv and built frontend uses those local
 files instead of downloading the bundle. Developer setup remains below.
 
+## Player edition for Windows
+
+The player ZIP opens the same manual draft workspace in the browser on port 8766.
+Extract the whole folder and run **LeagueDraftLabPlayer.exe**. The model, champion
+names, and prediction engine are bundled. Champion portraits load from Data Dragon
+when online. The model expiry appears in Settings.
+
+Collection, imports, and training run in the admin app. To build the player ZIP,
+use a current model from the admin database and the Windows packaging environment
+with the locked dependencies and PyInstaller. Build the frontend first, then run:
+
+```powershell
+python -m loldraft.cli export-model --data-dir .\data .\data\prediction-model.json
+python scripts/build_desktop.py --player-model .\data\prediction-model.json --output .\dist\LeagueDraftLabPlayer.zip
+python scripts/check_secrets.py --archive .\dist\LeagueDraftLabPlayer.zip
+```
+
+For model updates, replace `prediction-model.json` beside the player executable.
+The exported file contains fitted weights and aggregate statistics. The player ZIP
+is a local preview pending Riot product registration and review for distribution.
+
 ## Ubuntu 22.04: collect in the background
 
 Clone the code into your Ubuntu home folder, then run **`bash Setup-Ubuntu.sh`**.
@@ -74,8 +95,11 @@ See [security notes](SECURITY.md) and the [security review](docs/security-review
 
 The Windows desktop collector trains automatically once the **29-day subset** reaches 50,000 unique
 real matches, then after 25,000 additional trainable matches or near model expiry.
-Training runs alongside downloads. The default collection target is 100,000. The
-UI distinguishes 30-day analysis counts from 29-day training counts. An OS lock
+Training runs alongside downloads. The default collection target is 100,000 recent matches.
+The database keeps the newest 250,000 matches across all regions, queues and patches.
+When opening an existing database above that limit, the app trims the oldest matches first.
+SQLite reuses freed space as new matches arrive, so the file may keep its previous size.
+The UI distinguishes 30-day analysis counts from 29-day training counts. An OS lock
 prevents duplicate collectors from spending the same key's quota.
 
 ## Fresh installation

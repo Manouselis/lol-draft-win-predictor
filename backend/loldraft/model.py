@@ -12,6 +12,7 @@ import joblib
 import numpy as np
 import sklearn
 from scipy.sparse import vstack
+from scipy.special import expit
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import brier_score_loss, log_loss
@@ -202,21 +203,30 @@ def _fit(store, settings, *, minimum=50000, progress=None):
 
 
 class Predictor:
-    def __init__(self, directory: Path):
-        self.path = directory / "model.joblib"
+    def __init__(self, directory: Path, *, portable_path: Path | None = None):
+        self.path = portable_path if portable_path is not None else directory / "model.joblib"
+        self.portable = portable_path is not None
         self.artifact = None
         self.stamp = None
         self.load_error = None
 
     def reload(self):
-        stamp = self.path.stat().st_mtime_ns if self.path.exists() else None
+        try:
+            stamp = self.path.stat().st_mtime_ns
+        except FileNotFoundError:
+            stamp = None
         if stamp == self.stamp:
             return
         self.stamp = stamp
         self.artifact = None
+        self.load_error = None
         if stamp is None:
             return
         try:
+            if self.portable:
+                from .portable import load_portable_model
+                self.artifact = load_portable_model(self.path)
+                return
             artifact = joblib.load(self.path)
             meta = artifact["metadata"]
             if meta["schema"] != SCHEMA_VERSION or meta["sklearn"] != sklearn.__version__:
@@ -226,18 +236,23 @@ class Predictor:
             self.artifact = artifact
             self.load_error = None
         except Exception:
-            self.load_error = "Model file is invalid or incompatible; retrain locally"
+            self.load_error = ("Model file is invalid or incompatible. Use a current model from the app maintainer."
+                               if self.portable else "Model file is invalid or incompatible; retrain locally")
 
     def predict(self, draft, include_hovers=True):
         self.reload()
+        missing = ("Add a current prediction-model.json from the app maintainer next to the executable."
+                   if self.portable else "Model not ready — collect recent historical matches, then train.")
         unavailable = {"ready": False, "probability": None, "interval": None,
-                       "reason": self.load_error or "Model not ready — collect recent historical matches, then train."}
+                       "reason": self.load_error or missing}
         if not self.artifact:
             return unavailable
         a = self.artifact
         meta = a["metadata"]
         if now_ts() > meta["expires_at"]:
-            return {**unavailable, "reason": "Model expired: training includes matches now older than 30 days. Refresh and retrain."}
+            reason = ("This model expired. Use a current model from the app maintainer." if self.portable else
+                      "Model expired: training includes matches now older than 30 days. Refresh and retrain.")
+            return {**unavailable, "reason": reason}
         if draft.region != meta["region"] or draft.queue != meta["queue"]:
             return {**unavailable, "reason": "Region or queue differs from this model. Train on the selected dataset."}
         if draft.patch and draft.patch not in meta["patches"]:
@@ -257,8 +272,13 @@ class Predictor:
             patches = {draft.patch: 1} if draft.patch else meta["patch_weights"]
             rows = [allowed_features(features(b, r, draft.region, draft.queue, patch), a["supported"])
                     for patch in patches]
-            logits = a["estimator"].decision_function(HASHER.transform(rows)).reshape(-1, 1)
-            probs = a["calibrator"].predict_proba(logits)[:, 1]
+            matrix = HASHER.transform(rows)
+            if self.portable:
+                coefficients, intercept, scale, calibration_intercept = a["weights"]
+                probs = expit((matrix @ coefficients + intercept) * scale + calibration_intercept)
+            else:
+                logits = a["estimator"].decision_function(matrix).reshape(-1, 1)
+                probs = a["calibrator"].predict_proba(logits)[:, 1]
             return float(np.average(probs, weights=list(patches.values())))
         pblue = probability(blue, red)
         p = 1 - pblue if draft.side == "red" else pblue

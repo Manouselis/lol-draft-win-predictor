@@ -6,7 +6,7 @@ from loldraft.desktop import launch
 @pytest.mark.parametrize("status", ["interrupted", "stopped", "running"])
 def test_opening_app_only_resumes_an_interrupted_collection(config, monkeypatch, status):
     requests = []
-    def local(url, *, post=False):
+    def local(url, *, post=False, **_kwargs):
         requests.append((url, post))
         if url.endswith("/api/health"):
             return {"application": "LeagueDraftLab", "version": "0.2.1"}
@@ -21,7 +21,7 @@ def test_opening_app_only_resumes_an_interrupted_collection(config, monkeypatch,
 
 def test_collect_shortcut_explicitly_resumes_saved_stopped_collection(config, monkeypatch):
     requests = []
-    def local(url, *, post=False):
+    def local(url, **_kwargs):
         requests.append(url)
         if url.endswith("/api/health"):
             return {"application": "LeagueDraftLab", "version": "0.2.1"}

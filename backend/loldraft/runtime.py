@@ -15,10 +15,11 @@ from .storage import Store
 class Runtime:
     def __init__(self, config):
         self.config = config
-        self.store = Store(config.data_dir)
-        self.settings = Settings.model_validate(self.store.get_meta("settings", {
+        self.store = None if config.inference_only else Store(config.data_dir)
+        defaults = {
             "region": config.region, "queue": config.queue, "target_matches": config.target_matches,
-        }))
+        }
+        self.settings = Settings.model_validate(self.store.get_meta("settings", defaults) if self.store else defaults)
         self.draft = Draft(region=self.settings.region, queue=self.settings.queue)
         self.mode = "manual"
         self.history = []
@@ -26,8 +27,8 @@ class Runtime:
         self.last_result = None
         self.prediction_key = None
         self.lock = threading.RLock()
-        self.predictor = Predictor(config.data_dir)
-        self.monitor = LcuMonitor(config, self.live_update)
+        self.predictor = Predictor(config.data_dir, portable_path=config.prediction_model)
+        self.monitor = None if config.inference_only else LcuMonitor(config, self.live_update)
         self.job = {"status": "idle", "kind": None, "message": ""}
         self.stop = threading.Event()
         self.cached_stats = None
@@ -52,6 +53,8 @@ class Runtime:
     def set_mode(self, mode):
         if mode not in ("manual", "live", "replay"):
             raise ValueError("Unsupported mode")
+        if self.config.inference_only and mode != "manual":
+            raise ValueError("The player app supports manual draft analysis")
         if mode == "live" and not (self.config.lcu_enabled and self.config.riot_live_approved):
             raise ValueError("Live mode requires Riot review of this exact use case and local opt-in. See docs/compliance.md.")
         with self.lock:
@@ -70,6 +73,12 @@ class Runtime:
     def state(self):
         with self.lock:
             self.predictor.reload()
+            if self.config.inference_only and self.predictor.artifact:
+                metadata = self.predictor.artifact["metadata"]
+                self.settings.region, self.settings.queue = metadata["region"], metadata["queue"]
+                if (self.draft.region, self.draft.queue) != (self.settings.region, self.settings.queue):
+                    self.draft = self.draft.model_copy(update={"region": self.settings.region,
+                                                              "queue": self.settings.queue, "patch": ""})
             cache_key = (self.draft.model_dump_json(), self.predictor.stamp, now_ts() // 2)
             if cache_key != self.prediction_key:
                 self.last_result = (self.predictor.predict(self.draft), self.predictor.predict(self.draft, include_hovers=False))
@@ -86,28 +95,35 @@ class Runtime:
                                      "change": probability - before if probability is not None and before is not None else None})
                 self.history = self.history[-80:]
                 self.last_signature = signature
-            if self.cached_stats is None or time.monotonic() - self.stats_time > 5:
+            if self.store and (self.cached_stats is None or time.monotonic() - self.stats_time > 5):
                 self.cached_stats = self.store.stats(self.settings.region, self.settings.queue, self.settings.patches)
                 self.stats_time = time.monotonic()
             self.predictor.reload()
-            metadata = self.predictor.artifact["metadata"] if self.predictor.artifact else self.store.get_meta("model")
-            collection = self.store.get_meta("collection")
+            metadata = (self.predictor.artifact["metadata"] if self.predictor.artifact else
+                        self.store.get_meta("model") if self.store else None)
+            collection = self.store.get_meta("collection") if self.store else None
             if collection and collection["status"] == "running" and not is_locked(self.config.data_dir / "collection.lock"):
                 collection = {**collection, "status": "interrupted", "message": "Collector stopped; resume to continue saved downloads."}
-            training = self.store.get_meta("training")
+            training = self.store.get_meta("training") if self.store else None
             if (training and training["status"] == "running" and now_ts() - training.get("updated_at", 0) > 3
                     and not is_locked(self.config.data_dir / "training.lock")):
                 training = {**training, "status": "interrupted", "message": "Training interrupted; the previous artifact was preserved."}
+            integration = {"status": "disabled", "message": "Manual draft analysis", "client_detected": False,
+                           "live_enabled": False}
+            if self.monitor:
+                integration = {"status": self.monitor.status, "message": self.monitor.message,
+                               "client_detected": self.monitor.available,
+                               "live_enabled": self.config.lcu_enabled and self.config.riot_live_approved}
             return {"draft": self.draft.model_dump(), "mode": self.mode, "prediction": prediction,
                     "confirmed": confirmed, "history": self.history, "dataset": self.cached_stats,
                     "model": metadata, "settings": self.settings.model_dump(), "job": self.job.copy(),
-                    "collection": collection, "training": training,
-                    "integration": {"status": self.monitor.status, "message": self.monitor.message,
-                                    "client_detected": self.monitor.available,
-                                    "live_enabled": self.config.lcu_enabled and self.config.riot_live_approved},
-                    "api_key_configured": bool(self.config.riot_key), "minimum_matches": self.config.min_matches,
-                    "configuration": {"env_file": str(self.config.env_file) if self.config.env_file else None,
-                                      "database": str(self.config.data_dir / "matches.sqlite3"),
+                    "collection": collection, "training": training, "integration": integration,
+                    "inference_only": self.config.inference_only,
+                    "api_key_configured": bool(self.store and self.config.riot_key),
+                    "minimum_matches": self.config.min_matches,
+                    "configuration": {"env_file": str(self.config.env_file) if self.store and self.config.env_file else None,
+                                      "database": str(self.store.path) if self.store else None,
+                                      "model_file": str(self.config.prediction_model) if self.config.inference_only else None,
                                       "data_directory": str(self.config.data_dir), "setup_token": self.setup_token}}
 
     def start_job(self, kind, function):

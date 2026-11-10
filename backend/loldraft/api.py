@@ -8,7 +8,7 @@ import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import BackgroundTasks, FastAPI, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, SecretStr
@@ -38,18 +38,22 @@ def create_app(config=None):
 
     @asynccontextmanager
     async def lifespan(app):
-        monitor = asyncio.create_task(runtime.monitor.run())
-        yield
-        runtime.stop.set()
-        monitor.cancel()
+        monitor = asyncio.create_task(runtime.monitor.run()) if runtime.monitor else None
         try:
-            await monitor
-        except asyncio.CancelledError:
-            pass
+            yield
+        finally:
+            runtime.stop.set()
+            if monitor:
+                monitor.cancel()
+                try:
+                    await monitor
+                except asyncio.CancelledError:
+                    pass
 
     app = FastAPI(title="League Draft Lab", version="0.2.1", lifespan=lifespan,
                   docs_url=None, redoc_url=None, openapi_url=None)
     app.state.runtime = runtime
+    admin = APIRouter()
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -70,7 +74,7 @@ def create_app(config=None):
                 trusted = False
             if not trusted:
                 return JSONResponse({"detail": "Untrusted origin"}, status_code=403)
-        if request.url.path in ("/api/setup/key", "/api/quit"):
+        if request.url.path == "/api/quit" or (not config.inference_only and request.url.path == "/api/setup/key"):
             if request.headers.get("content-type", "").split(";", 1)[0] != "application/json":
                 return JSONResponse({"detail": "JSON request required"}, status_code=415)
             if not secrets.compare_digest(request.headers.get("x-league-draft-token", ""), runtime.setup_token):
@@ -89,7 +93,8 @@ def create_app(config=None):
 
     @app.get("/api/health")
     def health():
-        return {"status": "ok", "application": "LeagueDraftLab", "version": "0.2.1", "historical_window_days": 30}
+        return {"status": "ok", "application": "LeagueDraftLab", "version": "0.2.1", "historical_window_days": 30,
+                "edition": "player" if config.inference_only else "admin"}
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request, exc):
@@ -98,7 +103,7 @@ def create_app(config=None):
             return JSONResponse({"detail": "Provide the API key in the key field."}, status_code=422)
         return await request_validation_exception_handler(request, exc)
 
-    @app.post("/api/setup/key")
+    @admin.post("/api/setup/key")
     def setup_key(body: KeySetup):
         from .configuration import save_key, validate_key
         if is_locked(config.data_dir / "collection.lock"):
@@ -156,13 +161,16 @@ def create_app(config=None):
 
     @app.get("/api/champions")
     def champions():
+        bundled = PROJECT / "champions.json"
+        if config.inference_only and bundled.is_file():
+            return json.loads(bundled.read_text(encoding="utf-8"))
         return catalog(config.data_dir)
 
-    @app.post("/api/champions/refresh")
+    @admin.post("/api/champions/refresh")
     def refresh_champions():
         return catalog(config.data_dir, refresh=True)
 
-    @app.put("/api/settings")
+    @admin.put("/api/settings")
     def settings(body: Settings):
         if runtime.job["status"] == "running" or any(
             is_locked(config.data_dir / name) for name in ("collection.lock", "training.lock")
@@ -175,7 +183,7 @@ def create_app(config=None):
         runtime.cached_stats = None
         return runtime.state()
 
-    @app.post("/api/train")
+    @admin.post("/api/train")
     def train_model():
         from .model import train
         try:
@@ -185,7 +193,7 @@ def create_app(config=None):
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
 
-    @app.post("/api/collect")
+    @admin.post("/api/collect")
     def collect_matches():
         from .cli import run_collection
         # Read an updated key without ever returning it to the browser.
@@ -200,7 +208,7 @@ def create_app(config=None):
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from None
 
-    @app.post("/api/jobs/stop")
+    @admin.post("/api/jobs/stop")
     def stop_job():
         runtime.stop.set()
         (config.data_dir / "collection.stop").write_text("stop", encoding="utf-8")
@@ -211,15 +219,18 @@ def create_app(config=None):
         callback = getattr(app.state, "shutdown_callback", None)
         if not callback:
             raise HTTPException(409, "This server was started in a terminal. Close its server window to quit.")
-        if is_locked(config.data_dir / "training.lock"):
+        if not config.inference_only and is_locked(config.data_dir / "training.lock"):
             raise HTTPException(409, "Wait for training to finish before quitting")
         runtime.shutting_down = True
         runtime.stop.set()
-        (config.data_dir / "collection.stop").write_text("stop", encoding="utf-8")
+        if not config.inference_only:
+            (config.data_dir / "collection.stop").write_text("stop", encoding="utf-8")
         background.add_task(callback)
+        if config.inference_only:
+            return {"status": "closing", "message": "App is closing. Run LeagueDraftLabPlayer.exe to reopen."}
         return {"status": "closing", "message": "App is closing and saving progress. Run Start.cmd to reopen."}
 
-    @app.post("/api/import")
+    @admin.post("/api/import")
     async def import_matches(file: UploadFile = File(...)):
         from .ingestion import import_file
         if not file.filename or Path(file.filename).suffix.lower() not in (".json", ".jsonl", ".ndjson"):
@@ -254,13 +265,16 @@ def create_app(config=None):
             await file.close()
         return {"status": "started"}
 
-    @app.post("/api/replay/{step}")
+    @admin.post("/api/replay/{step}")
     def replay(step: int):
         fixtures = json.loads((PROJECT / "tests/fixtures/draft_sequence.json").read_text(encoding="utf-8"))
         if not 0 <= step < len(fixtures["sessions"]):
             raise HTTPException(400, "Replay step outside fixture sequence")
         runtime.replay(fixtures["sessions"][step])
         return {**runtime.state(), "fixture_notice": "Synthetic champion-select fixture; not a real live draft"}
+
+    if not config.inference_only:
+        app.include_router(admin)
 
     dist = PROJECT / "frontend/dist"
     if dist.exists():

@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .config import REGIONS
+from .config import MAX_STORED_MATCHES, REGIONS
 
 
 class Pick(BaseModel):
@@ -57,7 +57,15 @@ class Settings(BaseModel):
     queue: Literal[420, 440] = 420
     patches: list[str] = Field(default_factory=list, max_length=6)
     tiers: list[str] = Field(default_factory=lambda: ["SILVER", "GOLD", "PLATINUM", "EMERALD"])
-    target_matches: int = Field(default=100000, ge=50000, le=1000000)
+    target_matches: int = Field(default=100000, ge=50000, le=MAX_STORED_MATCHES)
+
+    @field_validator("target_matches", mode="before")
+    @classmethod
+    def cap_legacy_target(cls, value):
+        # Old databases and configuration files allowed integer targets up to one million.
+        if type(value) is int and MAX_STORED_MATCHES < value <= 1_000_000:
+            return MAX_STORED_MATCHES
+        return value
 
     @model_validator(mode="after")
     def valid_settings(self):

@@ -5,7 +5,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from .config import cutoff_ts, now_ts
+from .config import MAX_STORED_MATCHES, cutoff_ts, now_ts
 
 
 class Store:
@@ -16,7 +16,8 @@ class Store:
         self.directory.mkdir(parents=True, exist_ok=True)
         self.path = self.directory / "matches.sqlite3"
         with self.connect() as db:
-            db.executescript("""
+            db.executescript(f"""
+                BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS matches (
                     match_id TEXT PRIMARY KEY, started_at INTEGER NOT NULL,
                     patch TEXT NOT NULL, region TEXT NOT NULL, queue INTEGER NOT NULL,
@@ -27,6 +28,25 @@ class Store:
                     match_id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'pending', reason TEXT NOT NULL DEFAULT ''
                 );
                 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE INDEX IF NOT EXISTS matches_retention_order ON matches(started_at, match_id);
+                CREATE TABLE IF NOT EXISTS match_count (id INTEGER PRIMARY KEY CHECK(id=1), total INTEGER NOT NULL);
+                INSERT INTO match_count SELECT 1, (SELECT COUNT(*) FROM matches)
+                WHERE NOT EXISTS (SELECT 1 FROM match_count);
+                CREATE TRIGGER IF NOT EXISTS matches_after_delete AFTER DELETE ON matches BEGIN
+                    UPDATE match_count SET total=total-1 WHERE id=1;
+                END;
+                CREATE TRIGGER IF NOT EXISTS matches_after_insert AFTER INSERT ON matches BEGIN
+                    UPDATE match_count SET total=total+1 WHERE id=1;
+                    DELETE FROM matches WHERE match_id IN (
+                        SELECT match_id FROM matches ORDER BY started_at, match_id
+                        LIMIT (SELECT MAX(total-{MAX_STORED_MATCHES}, 0) FROM match_count WHERE id=1)
+                    );
+                END;
+                DELETE FROM matches WHERE match_id IN (
+                    SELECT match_id FROM matches ORDER BY started_at, match_id
+                    LIMIT (SELECT MAX(total-{MAX_STORED_MATCHES}, 0) FROM match_count WHERE id=1)
+                );
+                COMMIT;
             """)
 
     @contextmanager
@@ -81,7 +101,7 @@ class Store:
             clause += " AND patch IN (" + ",".join("?" for _ in patches) + ")"
             args.extend(patches)
         with self.connect() as db:
-            stored = db.execute("SELECT COUNT(*) FROM matches").fetchone()[0]
+            stored = db.execute("SELECT total FROM match_count WHERE id=1").fetchone()[0]
             pending = db.execute("SELECT COUNT(*) FROM downloads WHERE status='pending'").fetchone()[0]
             count, oldest, newest, trainable = db.execute(
                 "SELECT COUNT(*),MIN(started_at),MAX(started_at),"

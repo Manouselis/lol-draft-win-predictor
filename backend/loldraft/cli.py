@@ -55,9 +55,25 @@ def main():
     sub.add_parser("train")
     importer = sub.add_parser("import")
     importer.add_argument("path", type=Path)
+    exporter = sub.add_parser("export-model", help="Export a data-only model for the player app")
+    exporter.add_argument("path", type=Path)
+    exporter.add_argument("--data-dir", type=Path)
     sub.add_parser("status")
     args = parser.parse_args()
     config = Config.load()
+    if args.command == "export-model":
+        from .model import Predictor
+        from .portable import export_portable_model
+        model = Predictor(args.data_dir or config.data_dir)
+        model.reload()
+        try:
+            if not model.artifact:
+                raise ValueError("Train a compatible local model before exporting")
+            version = export_portable_model(model.artifact, args.path)
+        except (ValueError, OSError) as exc:
+            parser.exit(2, f"Could not export the player model: {exc}\n")
+        print(f"Exported model {version} to {args.path}")
+        return
     store = Store(config.data_dir)
     settings = Settings.model_validate(store.get_meta("settings", {
         "region": config.region, "queue": config.queue, "target_matches": config.target_matches,

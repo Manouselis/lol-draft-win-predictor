@@ -19,6 +19,7 @@ frontend/dist/
 *.log
 *.sqlite*
 *.joblib
+prediction-model.json
 lockfile
 .DS_Store
 Thumbs.db

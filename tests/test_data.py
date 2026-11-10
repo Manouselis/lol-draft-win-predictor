@@ -1,10 +1,13 @@
 import copy
 import json
+import sqlite3
+from contextlib import closing
 
 import pytest
 
 from loldraft.champions import parse_catalog
 from loldraft.ingestion import InvalidMatch, import_file, normalize
+from loldraft.schemas import Settings
 from loldraft.storage import Store
 
 
@@ -54,6 +57,40 @@ def test_match_id_deduplication_and_resumable_jsonl(tmp_path, raw):
     assert second["rejected"] == 1
 
 
+def test_retention_keeps_newest_matches_when_opening_and_writing_an_existing_database(tmp_path, raw, monkeypatch):
+    monkeypatch.setattr("loldraft.storage.MAX_STORED_MATCHES", 3)
+    match = normalize(raw)
+    start = match["started_at"]
+
+    def at(index, offset):
+        return {**match, "match_id": f"EUW1_{index}", "started_at": start + offset}
+
+    # Build a database with the match schema used before retention was added.
+    with closing(sqlite3.connect(tmp_path / "matches.sqlite3")) as db, db:
+        db.execute("""CREATE TABLE matches (match_id TEXT PRIMARY KEY, started_at INTEGER NOT NULL,
+                    patch TEXT NOT NULL, region TEXT NOT NULL, queue INTEGER NOT NULL,
+                    blue_win INTEGER NOT NULL, payload TEXT NOT NULL, inserted_at INTEGER NOT NULL)""")
+        for row in (at(1, -5), at(2, -3), at(3, -3), at(4, -1)):
+            db.execute("INSERT INTO matches VALUES (?,?,?,?,?,?,?,?)", (
+                row["match_id"], row["started_at"], row["patch"], row["region"], row["queue"],
+                row["blue_win"], json.dumps(row), start,
+            ))
+    store = Store(tmp_path)
+    assert [row["match_id"] for row in store.recent()] == ["EUW1_2", "EUW1_3", "EUW1_4"]
+    store.enqueue(["EUW1_6"])
+    assert not store.insert(at(4, 0))
+    store.insert(at(5, -10))
+    store.insert(at(6, 0))
+    store = Store(tmp_path)
+    assert [row["match_id"] for row in store.recent()] == ["EUW1_3", "EUW1_4", "EUW1_6"]
+    assert store.stats()["stored_total"] == 3
+    assert store.pending("EUW1") == ["EUW1_6"]
+
+
+def test_legacy_collection_target_is_capped():
+    assert Settings(target_matches=1_000_000).target_matches == 250_000
+
+
 def test_single_json_and_array_import(tmp_path, raw):
     store = Store(tmp_path / "db")
     for name, value in (("single.json", raw), ("array.json", [raw, raw])):
@@ -87,7 +124,6 @@ def test_training_readiness_excludes_the_oldest_day(tmp_path, raw):
 
 
 def test_database_connections_close_and_failed_transactions_roll_back(tmp_path):
-    import sqlite3
     store = Store(tmp_path)
     with pytest.raises(RuntimeError):
         with store.connect() as database:

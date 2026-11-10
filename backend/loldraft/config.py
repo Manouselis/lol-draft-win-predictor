@@ -16,6 +16,7 @@ REGIONS = {
 TIERS = ("IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND", "MASTER", "GRANDMASTER", "CHALLENGER")
 ROLES = ("TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY")
 WINDOW_DAYS = 30  # User requirement: cannot be extended by a setting.
+MAX_STORED_MATCHES = 250_000
 
 
 def now_ts() -> int:
@@ -26,16 +27,16 @@ def cutoff_ts() -> int:
     return now_ts() - WINDOW_DAYS * 86400
 
 
-def private_state_dir():
+def private_state_dir(name="LeagueDraftLab"):
     if os.name == "nt":
-        directory = Path(os.getenv("LOCALAPPDATA", Path.home() / "AppData/Local")) / "LeagueDraftLab"
+        directory = Path(os.getenv("LOCALAPPDATA", Path.home() / "AppData/Local")) / name
         # Some launch environments redirect LOCALAPPDATA. Reuse an existing user profile
         # rather than silently creating an empty database and reporting a missing key.
-        original = Path.home() / "AppData/Local/LeagueDraftLab"
+        original = Path.home() / "AppData/Local" / name
         if not (directory / ".env").is_file() and (original / ".env").is_file():
             return original
         return directory
-    return Path(os.getenv("XDG_STATE_HOME", Path.home() / ".local/state")) / "LeagueDraftLab"
+    return Path(os.getenv("XDG_STATE_HOME", Path.home() / ".local/state")) / name
 
 
 @dataclass
@@ -51,6 +52,11 @@ class Config:
     lcu_directory: str = ""
     lcu_ca_file: str = ""
     env_file: Path | None = field(default=None, repr=False)
+    prediction_model: Path | None = None
+
+    @property
+    def inference_only(self):
+        return self.prediction_model is not None
 
     @classmethod
     def load(cls, *, env_file=None):
